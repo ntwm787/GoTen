@@ -4,7 +4,7 @@ GoTen is an independent Android companion app for original goTenna v1 radios. It
 
 ## Screenshots
 
-<img src="screenshots/chats.png" alt="GoTen Chats screen" width="245"> <img src="screenshots/maps.png" alt="GoTen offline map and location tools" width="245"> <img src="screenshots/radio.png" alt="GoTen radio setup screen" width="245">
+<img src="screenshots/chats.png" alt="GoTen Chats screen" width="190"> <img src="screenshots/maps.png" alt="GoTen offline map and location tools" width="190"> <img src="screenshots/people.png" alt="GoTen People screen with contacts and nearby discovery" width="190"> <img src="screenshots/radio.png" alt="GoTen radio setup screen" width="190">
 
 ## Build on Windows
 
