@@ -30,9 +30,9 @@ Source is provided under GPL-3.0. Dependency and data credits are in [THIRD_PART
 
 ## Updates
 
-In GoTen, open **Settings & help → Check for updates** to check [GitHub Releases](https://github.com/ntwm787/GoTen/releases).
+In GoTen, open **Settings & help → Check for updates** to check [GitHub Releases](https://github.com/ntwm787/GoTen/releases). GoTen checks only when you tap the button. When an update is available, open the release page and download the new APK.
 
 ## Credits
 
-- **ntwm787** — Project creator and maintainer.
+- **ntwm787** — Primary author, project creator, and maintainer.
 - **[OpenAI Codex](https://github.com/codex)** — AI co-author and development contributor.
