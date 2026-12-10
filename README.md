@@ -10,11 +10,11 @@ Install PowerShell 7, Git, Python 3, and JDK 17 or newer. Use Android SDK Manage
 pwsh -File .\build.ps1 -Sdk C:\path\to\Android\Sdk
 ```
 
-The script downloads its dependencies and map data, then builds and signs `build/GoTen-1.2.apk` with a local debug key. Android requires the same signing key to install an update over an existing copy. Back up any data you need before replacing an installation signed with a different key.
+The script downloads its dependencies and map data, then builds and signs `build/GoTen-1.3.apk` with a local debug key. Android requires the same signing key to install an update over an existing copy. Back up any data you need before replacing an installation signed with a different key.
 
 ## Conversation privacy
 
-GoTen 1.2 uses AES-GCM for outgoing direct and group chat messages. It also accepts incoming unencrypted messages from compatible older apps. A new direct peer must be running a compatible GoTen version and reachable by radio to complete automatic key setup. Previously configured shared keys are preserved. First-contact automatic key setup trusts the first key received. For identity verification, exchange public keys in person or through a trusted channel before starting a conversation.
+GoTen 1.3 uses AES-GCM for outgoing direct and group chat messages. It also accepts incoming unencrypted messages from compatible older apps. A new direct peer must be running a compatible GoTen version and reachable by radio to complete automatic key setup. Previously configured shared keys are preserved. First-contact automatic key setup trusts the first key received. For identity verification, exchange public keys in person or through a trusted channel before starting a conversation.
 
 Organizers send group keys in encrypted invitations. Organizers of existing groups can use **Invite again** to migrate members. To exclude someone who had the old key, create a new group. Nearby Ping, Shout, and Emergency remain public. Encryption covers private payloads on the radio. Routing identifiers and local history are outside that protection.
 

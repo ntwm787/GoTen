@@ -149,7 +149,20 @@ public final class MainActivity extends Activity {
     private String pendingMessageId;
     private static final String REQUEST_RECEIPT = "GT1:";
     private static final String RECEIPT = "GTACK:";
-    private final ArrayDeque<String[]> receiptsToSend = new ArrayDeque<>();
+    private static final class PendingReceipt {
+        final long peer;
+        final String id;
+        final String key;
+        final long expiresAt = SystemClock.elapsedRealtime() + 120000;
+
+        PendingReceipt(long peer, String id, String key) {
+            this.peer = peer;
+            this.id = id;
+            this.key = key;
+        }
+    }
+
+    private final ArrayDeque<PendingReceipt> receiptsToSend = new ArrayDeque<>();
     private static final String GROUP_INVITE = "Join my GoTen group. Group GID ";
     private final ArrayDeque<Long> groupInvites = new ArrayDeque<>();
     private Set<String> pendingGroupMembers;
@@ -1430,7 +1443,7 @@ public final class MainActivity extends Activity {
         return sendingVoice ? "voice" : "photo";
     }
 
-    private String receivePhotoPart(long sender, String text) {
+    private String receivePhotoPart(long sender, String text, String key) {
         String[] fields = text.split(":", 5);
         boolean voice = text.startsWith(VOICE_PACKET);
         if (fields.length != 5 || !fields[1].matches("[a-f0-9]{16}")
@@ -1440,7 +1453,7 @@ public final class MainActivity extends Activity {
         int index = Integer.parseInt(fields[2]);
         int count = Integer.parseInt(fields[3]);
         if (count < 1 || count > (voice ? LEGACY_VOICE_PACKETS : LEGACY_PHOTO_PACKETS) || index >= count) return null;
-        String id = fields[0] + ":" + sender + ":" + fields[1];
+        String id = fields[0] + ":" + sender + ":" + fields[1] + ":" + key;
         if (!incomingPhotos.containsKey(id) && incomingPhotos.size() >= 12) {
             incomingPhotos.remove(incomingPhotos.keySet().iterator().next());
         }
@@ -1877,12 +1890,11 @@ public final class MainActivity extends Activity {
         }
         if (registered && pendingSend == 0 && inboxSequence == 0 && photoHistoryId == null
                 && !groupInvites.isEmpty()) {
-            long peer = groupInvites.peekFirst();
-            if (privateKey(peer).isEmpty()) {
-                beginKeySetup(peer);
-                if (pendingSend != 0) return;
-            } else {
-                groupInvites.removeFirst();
+            Iterator<Long> invites = groupInvites.iterator();
+            while (invites.hasNext()) {
+                long peer = invites.next();
+                if (privateKey(peer).isEmpty()) continue;
+                invites.remove();
                 try {
                     transmit(V1Protocol.DIRECT, peer, SECURE_INVITE + inviteGroup + ":"
                             + groupKey(Long.parseLong(inviteGroup)));
@@ -1891,26 +1903,42 @@ public final class MainActivity extends Activity {
                     Toast.makeText(this, "Could not send an encrypted group invitation.", Toast.LENGTH_SHORT).show();
                 }
             }
-        }
-        if (registered && pendingSend == 0 && inboxSequence == 0 && !receiptsToSend.isEmpty()) {
-            String[] receipt = receiptsToSend.removeFirst();
-            long receiver = Long.parseLong(receipt[0]);
-            String wire;
-            try {
-                wire = receipt[2].isEmpty() ? RECEIPT + receipt[1]
-                        : PrivateMessages.encrypt(receipt[2], Long.parseLong(profile.getString("gid", "")),
-                                receiver, RECEIPT + receipt[1]);
-            } catch (java.security.GeneralSecurityException invalid) {
-                handler.postDelayed(pollInbox, 3000);
-                return;
+            for (long peer : groupInvites) {
+                beginKeySetup(peer);
+                if (pendingSend != 0) return;
             }
-            pendingSend = nextSequence();
-            byte[] payload = V1Protocol.textMessage(V1Protocol.DIRECT, Long.parseLong(receipt[0]),
-                    Long.parseLong(profile.getString("gid", "")), "", wire,
-                    (int) (System.currentTimeMillis() / 1000), ++messageCounter, 0x3fff);
-            handler.postDelayed(sendTimeout, 12000);
-            queueFrame(connection, V1Protocol.frame(V1Protocol.SEND_MESSAGE, pendingSend, payload));
-            return;
+        }
+        if (registered && pendingSend == 0 && inboxSequence == 0 && photoHistoryId == null) {
+            Iterator<PendingReceipt> receipts = receiptsToSend.iterator();
+            while (receipts.hasNext()) {
+                PendingReceipt receipt = receipts.next();
+                if (SystemClock.elapsedRealtime() >= receipt.expiresAt) {
+                    receipts.remove();
+                    continue;
+                }
+                String key = receipt.key == null ? privateKey(receipt.peer) : receipt.key;
+                if (receipt.key == null && key.isEmpty()) continue;
+                receipts.remove();
+                try {
+                    String wire = key.isEmpty() ? RECEIPT + receipt.id
+                            : PrivateMessages.encrypt(key, Long.parseLong(profile.getString("gid", "")),
+                                    receipt.peer, RECEIPT + receipt.id);
+                    byte[] payload = V1Protocol.textMessage(V1Protocol.DIRECT, receipt.peer,
+                            Long.parseLong(profile.getString("gid", "")), "", wire,
+                            (int) (System.currentTimeMillis() / 1000), ++messageCounter, 0x3fff);
+                    pendingSend = nextSequence();
+                    handler.postDelayed(sendTimeout, 12000);
+                    queueFrame(connection, V1Protocol.frame(V1Protocol.SEND_MESSAGE, pendingSend, payload));
+                    return;
+                } catch (java.security.GeneralSecurityException | IllegalArgumentException invalid) {
+                    android.util.Log.w("GoTen", "Could not prepare a delivery receipt", invalid);
+                }
+            }
+            for (PendingReceipt receipt : receiptsToSend) {
+                if (receipt.key != null) continue;
+                beginKeySetup(receipt.peer);
+                if (pendingSend != 0) return;
+            }
         }
         if (registered) handler.postDelayed(pollInbox, inboxSignaled ? 0 : statusSubscribed ? 10000 : 3000);
     }
@@ -1968,7 +1996,7 @@ public final class MainActivity extends Activity {
         if (text.startsWith(PHOTO_MESSAGE) || text.startsWith(VOICE_MESSAGE)) return;
         if (text.startsWith(PHOTO_PACKET) || text.startsWith(VOICE_PACKET)) {
             if (incoming.mode != V1Protocol.DIRECT && incoming.mode != -1) return;
-            String attachment = receivePhotoPart(incoming.sender, text);
+            String attachment = receivePhotoPart(incoming.sender, text, encrypted ? key : "");
             if (attachment == null) return;
             String id = text.substring(4, 20);
             saveReceiptedIncoming(incoming, attachment, id, encrypted ? key : "");
@@ -2000,8 +2028,9 @@ public final class MainActivity extends Activity {
                 long local = Long.parseLong(profile.getString("gid", "0"));
                 if (Arrays.asList(parts[2].split(",")).contains(Long.toString(local, 36))
                         && incoming.sender > 0 && incoming.sender <= 0xffffffffffffL
-                        && !peerKey.isEmpty() && receiptsToSend.size() < 100) {
-                    receiptsToSend.addLast(new String[]{Long.toString(incoming.sender), parts[1], peerKey});
+                        && (encrypted || !peerKey.isEmpty()) && receiptsToSend.size() < 100) {
+                    receiptsToSend.addLast(new PendingReceipt(incoming.sender, parts[1],
+                            encrypted ? null : peerKey));
                 }
                 incoming = new V1Protocol.Incoming(incoming.sender, incoming.name, parts[3],
                         incoming.mode, incoming.destination);
@@ -2056,7 +2085,7 @@ public final class MainActivity extends Activity {
 
     private void confirmIncoming(long sender, String id, String key) {
         if (sender > 0 && sender <= 0xffffffffffffL && receiptsToSend.size() < 100) {
-            receiptsToSend.addLast(new String[]{Long.toString(sender), id, key});
+            receiptsToSend.addLast(new PendingReceipt(sender, id, key));
         }
     }
 
