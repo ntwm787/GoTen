@@ -164,7 +164,19 @@ public final class MainActivity extends Activity {
 
     private final ArrayDeque<PendingReceipt> receiptsToSend = new ArrayDeque<>();
     private static final String GROUP_INVITE = "Join my GoTen group. Group GID ";
-    private final ArrayDeque<Long> groupInvites = new ArrayDeque<>();
+    private static final class GroupInvitation {
+        final long peer;
+        final String id = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        final long createdAt = System.currentTimeMillis();
+        int attempts;
+
+        GroupInvitation(long peer) {
+            this.peer = peer;
+        }
+    }
+
+    private final ArrayDeque<GroupInvitation> groupInvites = new ArrayDeque<>();
+    private GroupInvitation activeGroupInvite;
     private Set<String> pendingGroupMembers;
     private int groupOpcode;
     private String groupAddress;
@@ -832,7 +844,7 @@ public final class MainActivity extends Activity {
         }
         inviteGroup = group;
         inviteDeadline = SystemClock.elapsedRealtime() + 120000;
-        for (String member : members) groupInvites.add(Long.parseLong(member));
+        for (String member : members) groupInvites.add(new GroupInvitation(Long.parseLong(member)));
         scheduleInbox();
     }
 
@@ -1556,7 +1568,6 @@ public final class MainActivity extends Activity {
         if (route == V1Protocol.GROUP) {
             List<String> encoded = new ArrayList<>();
             for (String gid : new TreeSet<>(groupRosters().getStringSet(Long.toString(to), Collections.emptySet()))) {
-                if (encoded.size() == 6) break;
                 try {
                     encoded.add(Long.toString(Long.parseLong(gid), 36));
                     members.put(gid, false);
@@ -1564,7 +1575,10 @@ public final class MainActivity extends Activity {
                     throw new IllegalArgumentException("Invalid group receipt member", invalid);
                 }
             }
-            if (!encoded.isEmpty()) wire = "GTG:" + id + ":" + android.text.TextUtils.join(",", encoded) + ":" + body;
+            if (!encoded.isEmpty()) {
+                String audience = encoded.size() > 6 ? "*" : android.text.TextUtils.join(",", encoded);
+                wire = "GTG:" + id + ":" + audience + ":" + body;
+            }
         }
         if (route == V1Protocol.DIRECT || route == V1Protocol.GROUP) {
             String key = route == V1Protocol.GROUP ? groupKey(to) : privateKey(to);
@@ -1890,21 +1904,23 @@ public final class MainActivity extends Activity {
         }
         if (registered && pendingSend == 0 && inboxSequence == 0 && photoHistoryId == null
                 && !groupInvites.isEmpty()) {
-            Iterator<Long> invites = groupInvites.iterator();
+            Iterator<GroupInvitation> invites = groupInvites.iterator();
             while (invites.hasNext()) {
-                long peer = invites.next();
-                if (privateKey(peer).isEmpty()) continue;
+                GroupInvitation invite = invites.next();
+                if (privateKey(invite.peer).isEmpty()) continue;
                 invites.remove();
                 try {
-                    transmit(V1Protocol.DIRECT, peer, SECURE_INVITE + inviteGroup + ":"
-                            + groupKey(Long.parseLong(inviteGroup)));
+                    transmit(V1Protocol.DIRECT, invite.peer, SECURE_INVITE + inviteGroup + ":"
+                            + groupKey(Long.parseLong(inviteGroup)), invite.id, invite.createdAt);
+                    invite.attempts++;
+                    activeGroupInvite = invite;
                     return;
                 } catch (IllegalArgumentException invalid) {
                     Toast.makeText(this, "Could not send an encrypted group invitation.", Toast.LENGTH_SHORT).show();
                 }
             }
-            for (long peer : groupInvites) {
-                beginKeySetup(peer);
+            for (GroupInvitation invite : groupInvites) {
+                beginKeySetup(invite.peer);
                 if (pendingSend != 0) return;
             }
         }
@@ -2024,9 +2040,11 @@ public final class MainActivity extends Activity {
         if (incoming.mode == V1Protocol.GROUP && text.startsWith("GTG:")) {
             String[] parts = text.split(":", 4);
             if (parts.length == 4 && parts[1].matches("[0-9a-f]{16}")
-                    && parts[2].matches("[0-9a-z]{1,10}(,[0-9a-z]{1,10}){0,5}") && !parts[3].isEmpty()) {
+                    && (parts[2].equals("*") && encrypted
+                        || parts[2].matches("[0-9a-z]{1,10}(,[0-9a-z]{1,10}){0,5}"))
+                    && !parts[3].isEmpty()) {
                 long local = Long.parseLong(profile.getString("gid", "0"));
-                if (Arrays.asList(parts[2].split(",")).contains(Long.toString(local, 36))
+                if ((parts[2].equals("*") || Arrays.asList(parts[2].split(",")).contains(Long.toString(local, 36)))
                         && incoming.sender > 0 && incoming.sender <= 0xffffffffffffL
                         && (encrypted || !peerKey.isEmpty()) && receiptsToSend.size() < 100) {
                     receiptsToSend.addLast(new PendingReceipt(incoming.sender, parts[1],
@@ -2354,6 +2372,15 @@ public final class MainActivity extends Activity {
         pendingMessageId = null;
         if (id == null) return;
         org.json.JSONArray row = outgoingRow(id);
+        GroupInvitation invite = activeGroupInvite;
+        if (invite != null && invite.id.equals(id)) {
+            activeGroupInvite = null;
+            if (!status.equals("Radio accepted") && (row == null || !row.optString(2).equals("Recipient confirmed"))
+                    && invite.attempts < 3 && SystemClock.elapsedRealtime() < inviteDeadline) {
+                groupInvites.addLast(invite);
+                status = "Retrying group invitation";
+            }
+        }
         if (row != null) setOutgoingStatus(id, row, status);
     }
 
@@ -3971,7 +3998,7 @@ public final class MainActivity extends Activity {
                 "Extend the v1 antenna to turn it on and retract it to turn it off. Charge through micro-USB until the red charging light goes out. The original guide quoted 20+ hours on standby. Actual runtime and charging time vary with battery condition and radio use. Check Radio for the Bluetooth connection state and estimated charge.",
                 "Keep the antenna extended and the radio upright and clear of metal. Buildings and terrain reduce range. If delivery is unconfirmed, move to a clearer location and check that both phones are connected to their radios.",
                 "GoTen encrypts outgoing direct and group chat messages and can receive unencrypted messages from compatible older apps. Nearby Ping, Shout, and Emergency are public.",
-                "Radio groups use a shared group GID. Choose up to six members for individual delivery receipts. Check Outgoing History to see who confirmed. Radio accepted means the local radio accepted the send.",
+                "Radio groups use a shared group GID. Individual delivery receipts for groups of more than six require GoTen 1.4 or later on receiving phones. Check Outgoing History to see who confirmed. Radio accepted means the local radio accepted the send.",
                 "Radio shows the firmware version when available. Firmware access is read-only. Keep the USB port dry and avoid submerging the radio."
         };
         new android.app.AlertDialog.Builder(this).setTitle("GoTen help")
