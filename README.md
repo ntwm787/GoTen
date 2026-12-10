@@ -35,4 +35,4 @@ In GoTen, open **Settings & help → Check for updates** to check [GitHub Releas
 ## Credits
 
 - **ntwm787** — Project creator and maintainer.
-- **OpenAI Codex** — AI co-author and development contributor.
+- **[OpenAI Codex](https://github.com/codex)** — AI co-author and development contributor.
