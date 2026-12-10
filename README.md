@@ -2,6 +2,10 @@
 
 GoTen is an independent Android companion app for original goTenna v1 radios. It supports direct chat, GPS pins, short voice clips, and compressed photos between GoTen users. Offline maps can open coordinates from chat.
 
+## Screenshots
+
+<img src="screenshots/chats.png" alt="GoTen Chats screen" width="245"> <img src="screenshots/maps.png" alt="GoTen offline map and location tools" width="245"> <img src="screenshots/radio.png" alt="GoTen radio setup screen" width="245">
+
 ## Build on Windows
 
 Install PowerShell 7, Git, Python 3, and JDK 17 or newer. Use Android SDK Manager to install Android API 36, Build Tools 36.0.0, and NDK 27.1.12297006. Put Git, Python, and the JDK tools on PATH.
