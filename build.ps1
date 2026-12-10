@@ -44,7 +44,7 @@ if (!(Test-Path -LiteralPath $overview)) {
 if ((Get-FileHash -LiteralPath $overview).Hash -ne 'BDD823794578F3AA289E9A93D085847A3C6DDC26C9173A0AC390CB654AFC190E') {
     throw 'The Mapsforge overview differs from the verified build input.'
 }
-& "$tools/aapt2.exe" link -I $android --manifest "$root/AndroidManifest.xml" --version-code 65 --version-name 1.5 -o "$output/unsigned.apk" "$output/resources.zip"
+& "$tools/aapt2.exe" link -I $android --manifest "$root/AndroidManifest.xml" --version-code 66 --version-name 1.0 -o "$output/unsigned.apk" "$output/resources.zip"
 $zip = [IO.Compression.ZipFile]::Open("$output/unsigned.apk", [IO.Compression.ZipArchiveMode]::Update)
 try {
     [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, "$dex/classes.dex", 'classes.dex') | Out-Null
@@ -78,5 +78,5 @@ $key = Join-Path $output 'debug.keystore'
 if (!(Test-Path -LiteralPath $key)) {
     & keytool -genkeypair -keystore $key -storepass android -keypass android -alias androiddebugkey -dname 'CN=Android Debug,O=GoTen,C=US' -keyalg RSA -keysize 2048 -validity 10000
 }
-& "$tools/apksigner.bat" sign --ks $key --ks-pass pass:android --out "$output/GoTen-1.5.apk" "$output/aligned.apk"
-& "$tools/apksigner.bat" verify "$output/GoTen-1.5.apk"
+& "$tools/apksigner.bat" sign --ks $key --ks-pass pass:android --out "$output/GoTen-1.0.apk" "$output/aligned.apk"
+& "$tools/apksigner.bat" verify "$output/GoTen-1.0.apk"
