@@ -1,0 +1,6 @@
+Codec 2 library source (LGPL v2.1):
+https://github.com/drowe67/codec2/tree/310777b1c6f1af0bc7c72f5b32f80f6fd9136962
+The pinned upstream sources, GoTen JNI bridge and build script produce the
+separate libgotenvoice.so Android library. To rebuild, place the included
+native files in the GoTen project's native folder and run build_voice.py
+with the Android SDK path containing NDK 27.1.12297006.
