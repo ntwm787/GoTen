@@ -1897,8 +1897,9 @@ public final class MainActivity extends Activity {
             long receiver = Long.parseLong(receipt[0]);
             String wire;
             try {
-                wire = PrivateMessages.encrypt(receipt[2], Long.parseLong(profile.getString("gid", "")),
-                        receiver, RECEIPT + receipt[1]);
+                wire = receipt[2].isEmpty() ? RECEIPT + receipt[1]
+                        : PrivateMessages.encrypt(receipt[2], Long.parseLong(profile.getString("gid", "")),
+                                receiver, RECEIPT + receipt[1]);
             } catch (java.security.GeneralSecurityException invalid) {
                 handler.postDelayed(pollInbox, 3000);
                 return;
@@ -1953,7 +1954,7 @@ public final class MainActivity extends Activity {
         String peerKey = privateKey(incoming.sender);
         String key = group ? groupKey(incoming.destination) : peerKey;
         boolean encrypted = text.startsWith(PrivateMessages.PREFIX);
-        if ((group || direct) && !encrypted || encrypted && !group && !direct) return;
+        if (encrypted && !group && !direct) return;
         if (encrypted) {
             if (key.isEmpty()) return;
             try {
@@ -1967,7 +1968,6 @@ public final class MainActivity extends Activity {
         if (text.startsWith(PHOTO_MESSAGE) || text.startsWith(VOICE_MESSAGE)) return;
         if (text.startsWith(PHOTO_PACKET) || text.startsWith(VOICE_PACKET)) {
             if (incoming.mode != V1Protocol.DIRECT && incoming.mode != -1) return;
-            if (!key.isEmpty() && !encrypted) return;
             String attachment = receivePhotoPart(incoming.sender, text);
             if (attachment == null) return;
             String id = text.substring(4, 20);
@@ -2008,12 +2008,12 @@ public final class MainActivity extends Activity {
                 text = parts[3];
             }
         }
-        if (direct && encrypted && text.startsWith(REQUEST_RECEIPT)
+        if (direct && text.startsWith(REQUEST_RECEIPT)
                 && text.length() > 21 && text.charAt(20) == ':'
                 && text.substring(4, 20).matches("[0-9a-f]{16}") && incoming.sender > 0
                 && incoming.sender <= 0xffffffffffffL) {
             String body = text.substring(21);
-            if (body.startsWith(SECURE_INVITE)) {
+            if (encrypted && body.startsWith(SECURE_INVITE)) {
                 String[] parts = body.substring(SECURE_INVITE.length()).split(":", -1);
                 if (parts.length != 2 || !parts[0].matches("[1-9][0-9]{0,14}")
                         || Long.parseLong(parts[0]) > 0xffffffffffffL || !PrivateMessages.validKey(parts[1])) return;
@@ -2024,10 +2024,8 @@ public final class MainActivity extends Activity {
                 if (!sender.equals(existingOwner) || !parts[1].equals(existingKey)) return;
                 if (!groupKeys().edit().putString(ownerKey, sender).putString(parts[0], parts[1]).commit()) return;
                 body = GROUP_INVITE + parts[0];
-            } else if (body.startsWith(GROUP_INVITE)) {
-                return;
             }
-            saveReceiptedIncoming(incoming, body, text.substring(4, 20), key);
+            saveReceiptedIncoming(incoming, body, text.substring(4, 20), encrypted ? key : "");
             return;
         }
         receivedMessages.addFirst(incoming);
@@ -3943,7 +3941,7 @@ public final class MainActivity extends Activity {
                 "GoTen supports the original goTenna v1. The goTenna Mesh uses a different radio band and cannot exchange messages with v1.",
                 "Extend the v1 antenna to turn it on and retract it to turn it off. Charge through micro-USB until the red charging light goes out. The original guide quoted 20+ hours on standby. Actual runtime and charging time vary with battery condition and radio use. Check Radio for the Bluetooth connection state and estimated charge.",
                 "Keep the antenna extended and the radio upright and clear of metal. Buildings and terrain reduce range. If delivery is unconfirmed, move to a clearer location and check that both phones are connected to their radios.",
-                "Direct and group chat messages require encryption. GoTen exchanges public keys automatically for direct chats and distributes group keys in encrypted invitations. Nearby Ping, Shout, and Emergency are public.",
+                "GoTen encrypts outgoing direct and group chat messages and can receive unencrypted messages from compatible older apps. Nearby Ping, Shout, and Emergency are public.",
                 "Radio groups use a shared group GID. Choose up to six members for individual delivery receipts. Check Outgoing History to see who confirmed. Radio accepted means the local radio accepted the send.",
                 "Radio shows the firmware version when available. Firmware access is read-only. Keep the USB port dry and avoid submerging the radio."
         };
