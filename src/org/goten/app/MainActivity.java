@@ -618,10 +618,13 @@ public final class MainActivity extends Activity {
         return getSharedPreferences("group_receipt_members", MODE_PRIVATE);
     }
 
+    private static final int MAX_GROUP_MEMBERS = 6;
+
     private void chooseGroupMembers(String group) {
         boolean creating = group == null;
         Map<String, ?> contacts = addressBook().getAll();
         List<String> gids = new ArrayList<>(contacts.keySet());
+        gids.remove(profile.getString("gid", ""));
         Collections.sort(gids, (left, right) -> contacts.get(left).toString()
                 .compareToIgnoreCase(contacts.get(right).toString()));
         Set<String> existing = creating ? Collections.emptySet()
@@ -641,7 +644,14 @@ public final class MainActivity extends Activity {
         android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(this)
                 .setTitle(creating ? "Create group" : "Group members")
                 .setMultiChoiceItems(names, checked, (dialog, which, on) -> {
-                    if (on) selected.add(gids.get(which)); else selected.remove(gids.get(which));
+                    String gid = gids.get(which);
+                    if (on && !existing.contains(gid) && selected.size() >= MAX_GROUP_MEMBERS - 1) {
+                        ((android.app.AlertDialog) dialog).getListView().setItemChecked(which, false);
+                        Toast.makeText(this, "Groups can have up to six people, including you.",
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (on) selected.add(gid); else selected.remove(gid);
                 }).setPositiveButton(creating ? "Create & invite" : "Save & invite", null)
                 .setNegativeButton("Cancel", null);
         if (!creating) builder.setNeutralButton("Invite again", null);
@@ -655,6 +665,10 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "Connect a radio or wait for the current command.", Toast.LENGTH_LONG).show();
                 return;
             }
+            if (!existing.containsAll(selected)) {
+                Toast.makeText(this, "Use Save & invite to add new members.", Toast.LENGTH_SHORT).show();
+                return;
+            }
             queueGroupInvites(group, selected);
             Toast.makeText(this, "Invitations queued.", Toast.LENGTH_SHORT).show();
             picker.dismiss();
@@ -666,6 +680,11 @@ public final class MainActivity extends Activity {
             }
             Set<String> newMembers = new HashSet<>(selected);
             newMembers.removeAll(existing);
+            if (!newMembers.isEmpty() && selected.size() >= MAX_GROUP_MEMBERS) {
+                Toast.makeText(this, "Groups can have up to six people, including you.",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
             if ((creating || !newMembers.isEmpty()) && !radioReadyForGroup()) {
                 Toast.makeText(this, "Connect a radio or wait for the current command.", Toast.LENGTH_LONG).show();
                 return;
@@ -870,6 +889,7 @@ public final class MainActivity extends Activity {
         fields.addView(mode);
         Map<String, ?> contacts = addressBook().getAll();
         List<String> gids = new ArrayList<>(contacts.keySet());
+        gids.remove(profile.getString("gid", ""));
         Collections.sort(gids, (left, right) -> {
             int order = contacts.get(left).toString().compareToIgnoreCase(contacts.get(right).toString());
             return order == 0 ? left.compareTo(right) : order;
@@ -3998,7 +4018,7 @@ public final class MainActivity extends Activity {
                 "Extend the v1 antenna to turn it on and retract it to turn it off. Charge through micro-USB until the red charging light goes out. The original guide quoted 20+ hours on standby. Actual runtime and charging time vary with battery condition and radio use. Check Radio for the Bluetooth connection state and estimated charge.",
                 "Keep the antenna extended and the radio upright and clear of metal. Buildings and terrain reduce range. If delivery is unconfirmed, move to a clearer location and check that both phones are connected to their radios.",
                 "GoTen encrypts outgoing direct and group chat messages and can receive unencrypted messages from compatible older apps. Nearby Ping, Shout, and Emergency are public.",
-                "Radio groups use a shared group GID. Individual delivery receipts for groups of more than six require GoTen 1.4 or later on receiving phones. Check Outgoing History to see who confirmed. Radio accepted means the local radio accepted the send.",
+                "Radio groups use a shared group GID. New groups can have up to six people, including the organizer. Check Outgoing History to see who confirmed. Radio accepted means the local radio accepted the send.",
                 "Radio shows the firmware version when available. Firmware access is read-only. Keep the USB port dry and avoid submerging the radio."
         };
         new android.app.AlertDialog.Builder(this).setTitle("GoTen help")
