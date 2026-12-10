@@ -573,7 +573,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             dialog.dismiss();
-            composeMessage(GROUP_INVITE + gid);
+            chooseGroupMembers(gid);
         });
         roster.setOnClickListener(view -> {
             if (saved.isEmpty()) {
@@ -651,6 +651,10 @@ public final class MainActivity extends Activity {
                 for (int i = 0; i < 13; i++) gid.append(random.nextInt(10));
                 pendingGroupMembers = selected;
                 changeGroup(Long.parseLong(gid.toString()), true);
+            } else if (!selected.containsAll(existing) && groupKeys().contains(group)) {
+                Toast.makeText(this, "Create a new group to exclude a member who already has its key.",
+                        Toast.LENGTH_LONG).show();
+                return;
             } else if (!selected.containsAll(existing)) {
                 new android.app.AlertDialog.Builder(this).setTitle("Remove from saved members?")
                         .setMessage("GoTen stops tracking delivery for removed contacts. Their radios can still receive group messages until they leave the group.")
@@ -704,10 +708,117 @@ public final class MainActivity extends Activity {
     }
 
     private String inviteGroup;
+    private long inviteDeadline;
+    private static final String KEY_REQUEST = "GTK1:";
+    private static final String KEY_RESPONSE = "GTK2:";
+    private static final String SECURE_INVITE = "GTGI:";
+    private final Map<Long, Long> requestedKeys = new HashMap<>();
+    private final Set<Long> keyReplies = new LinkedHashSet<>();
+    private final Map<Long, String> waitingTexts = new LinkedHashMap<>();
+
+    private void holdPrivateText(long peer, String body, String id, long createdAt) {
+        if (waitingTexts.containsKey(peer) || waitingTexts.size() >= 24) {
+            throw new IllegalArgumentException("An earlier message is waiting for encryption.");
+        }
+        String local = profile.getString("gid", "");
+        String wire = protectDirect(peer, REQUEST_RECEIPT + id + ":" + body, PrivateMessages.newKey());
+        V1Protocol.textMessage(V1Protocol.DIRECT, peer, Long.parseLong(local), profile.getString("name", ""),
+                wire, 0, 0, 0x3fff);
+        org.json.JSONArray row = new org.json.JSONArray().put(peer).put(body)
+                .put("Setting up encryption").put(createdAt).put(V1Protocol.DIRECT);
+        outgoingHistory().edit().putString(id, row.toString()).apply();
+        waitingTexts.put(peer, id);
+        beginKeySetup(peer);
+        if (pendingSend == 0) scheduleInbox();
+        handler.postDelayed(() -> {
+            if (id.equals(waitingTexts.get(peer))) {
+                waitingTexts.remove(peer);
+                org.json.JSONArray waiting = outgoingRow(id);
+                if (waiting != null) setOutgoingStatus(id, waiting, "Encryption setup timed out");
+            }
+        }, 75000);
+        renderInbox();
+    }
+
+    private SharedPreferences groupKeys() {
+        return getSharedPreferences("group_keys", MODE_PRIVATE);
+    }
+
+    private String groupKey(long gid) {
+        return groupKeys().getString(Long.toString(gid), "");
+    }
+
+    private void beginKeySetup(long peer) {
+        if (peer <= 0 || peer > 0xffffffffffffL || !privateKey(peer).isEmpty()) return;
+        long now = SystemClock.elapsedRealtime();
+        requestedKeys.entrySet().removeIf(entry -> now - entry.getValue() > 60000);
+        if (requestedKeys.containsKey(peer) || requestedKeys.size() >= 24) return;
+        if (sendKeyPacket(peer, KEY_REQUEST)) requestedKeys.put(peer, now);
+    }
+
+    private SharedPreferences exchangeIdentity() throws java.security.GeneralSecurityException {
+        SharedPreferences identity = getSharedPreferences("exchange_identity", MODE_PRIVATE);
+        if (!identity.contains("private")) {
+            java.security.KeyPair pair = PrivateMessages.makeIdentity();
+            if (!identity.edit().putString("private", PrivateMessages.encodeKey(pair.getPrivate()))
+                    .putString("public", PrivateMessages.encodeKey(pair.getPublic())).commit()) {
+                throw new java.security.GeneralSecurityException("Could not save identity");
+            }
+        }
+        return identity;
+    }
+
+    private boolean sendKeyPacket(long peer, String prefix) {
+        if (!registered || connection == null || pendingSend != 0 || inboxSequence != 0
+                || photoHistoryId != null) return false;
+        try {
+            String body = prefix + exchangeIdentity().getString("public", "");
+            long local = Long.parseLong(profile.getString("gid", "0"));
+            byte[] payload = V1Protocol.textMessage(V1Protocol.DIRECT, peer, local, "", body,
+                    (int) (System.currentTimeMillis() / 1000), ++messageCounter, 0x3fff);
+            pendingSend = nextSequence();
+            handler.postDelayed(sendTimeout, 12000);
+            queueFrame(connection, V1Protocol.frame(V1Protocol.SEND_MESSAGE, pendingSend, payload));
+            return true;
+        } catch (java.security.GeneralSecurityException | IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private void receiveKeyPacket(long peer, String text, boolean offer) {
+        long local = Long.parseLong(profile.getString("gid", "0"));
+        if (peer <= 0 || peer > 0xffffffffffffL || peer == local
+                || !offer && !requestedKeys.containsKey(peer)) return;
+        String publicKey = text.substring(KEY_REQUEST.length());
+        if (!publicKey.matches("[A-Za-z0-9_-]{80,150}")) return;
+        try {
+            String derived = PrivateMessages.agree(exchangeIdentity().getString("private", ""),
+                    publicKey, local, peer);
+            String existing = privateKey(peer);
+            if (!existing.isEmpty() && !existing.equals(derived)) return;
+            if (existing.isEmpty() && !getSharedPreferences("private_keys", MODE_PRIVATE).edit()
+                    .putString(Long.toString(peer), derived).commit()) return;
+            if (offer && keyReplies.size() < 24) keyReplies.add(peer);
+            if (!offer && requestedKeys.remove(peer) != null) {
+                Toast.makeText(this, "Encryption ready.", Toast.LENGTH_SHORT).show();
+            }
+        } catch (java.security.GeneralSecurityException | IllegalArgumentException invalid) {
+            // Ignore malformed or unsupported keys.
+        }
+    }
 
     private void queueGroupInvites(String group, Set<String> members) {
         if (members.isEmpty()) return;
+        if (!groupKeys().contains(group)) {
+            if (!groupKeys().edit().putString(group, PrivateMessages.newKey())
+                    .putString("owner:" + group, profile.getString("gid", "")).commit()) return;
+        }
+        if (!profile.getString("gid", "").equals(groupKeys().getString("owner:" + group, ""))) {
+            Toast.makeText(this, "Only the group organizer can invite members.", Toast.LENGTH_LONG).show();
+            return;
+        }
         inviteGroup = group;
+        inviteDeadline = SystemClock.elapsedRealtime() + 120000;
         for (String member : members) groupInvites.add(Long.parseLong(member));
         scheduleInbox();
     }
@@ -1236,6 +1347,12 @@ public final class MainActivity extends Activity {
 
     private boolean sendAttachment(long recipient, String encoded, String id, boolean voice) {
         if (!attachmentCanStart()) return false;
+        String key = privateKey(recipient);
+        if (key.isEmpty()) {
+            beginKeySetup(recipient);
+            Toast.makeText(this, "Setting up encryption. Try again once it is ready.", Toast.LENGTH_LONG).show();
+            return false;
+        }
         byte[] voiceData = voice ? decodeVoiceData(encoded) : null;
         if (voice && voiceData == null) {
             Toast.makeText(this, "Invalid voice clip.", Toast.LENGTH_SHORT).show();
@@ -1251,7 +1368,7 @@ public final class MainActivity extends Activity {
         sendingVoice = voice;
         photoRecipient = recipient;
         photoHistoryId = id;
-        photoKey = privateKey(recipient);
+        photoKey = key;
         photoPartCount = count;
         for (int index = 0; index < count; index++) {
             photoParts.add((voice ? VOICE_PACKET : PHOTO_PACKET) + photoHistoryId + ":" + index + ":" + count + ":"
@@ -1282,7 +1399,7 @@ public final class MainActivity extends Activity {
             return;
         }
         try {
-            if (!photoKey.isEmpty()) part = protectDirect(photoRecipient, part, photoKey);
+            part = protectDirect(photoRecipient, part, photoKey);
             byte[] payload = V1Protocol.textMessage(V1Protocol.DIRECT, photoRecipient,
                     Long.parseLong(profile.getString("gid", "")), "", part,
                     (int) (System.currentTimeMillis() / 1000), ++messageCounter, 0x3fff);
@@ -1436,19 +1553,28 @@ public final class MainActivity extends Activity {
             }
             if (!encoded.isEmpty()) wire = "GTG:" + id + ":" + android.text.TextUtils.join(",", encoded) + ":" + body;
         }
-        if (route == V1Protocol.DIRECT) {
-            String key = privateKey(to);
-            if (!key.isEmpty()) wire = protectDirect(to, wire, key);
+        if (route == V1Protocol.DIRECT || route == V1Protocol.GROUP) {
+            String key = route == V1Protocol.GROUP ? groupKey(to) : privateKey(to);
+            if (key.isEmpty()) {
+                if (route == V1Protocol.DIRECT) {
+                    holdPrivateText(to, body, id, createdAt);
+                    return;
+                }
+                throw new IllegalArgumentException("Group encryption is not ready. Ask the organizer to invite you.");
+            }
+            wire = protectDirect(to, wire, key);
         }
         byte[] payload = V1Protocol.textMessage(route, to, Long.parseLong(profile.getString("gid", "")),
-                profile.getString("name", ""), wire,
+                body.startsWith(SECURE_INVITE) ? "" : profile.getString("name", ""), wire,
                 (int) (System.currentTimeMillis() / 1000), ++messageCounter, 0x3fff);
         pendingSend = nextSequence();
         pendingMessageId = id;
         pendingMessagePayload = payload;
         busySendRetries = 0;
+        String savedBody = body.startsWith(SECURE_INVITE)
+                ? "Encrypted group invitation" : body;
         outgoingHistory().edit().putString(id, new org.json.JSONArray()
-                .put(to).put(body).put("Sending").put(createdAt).put(route).put(members).toString()).apply();
+                .put(to).put(savedBody).put("Sending").put(createdAt).put(route).put(members).toString()).apply();
         renderInbox();
         state.setText("Sending to radio…");
         handler.postDelayed(sendTimeout, route == V1Protocol.DIRECT ? 30000 : 12000);
@@ -1461,6 +1587,7 @@ public final class MainActivity extends Activity {
         String status = row.optString(2);
         return !body.isEmpty() && !body.startsWith(PHOTO_MESSAGE) && !body.startsWith(VOICE_MESSAGE)
                 && !body.startsWith(PIN_PREFIX) && !body.startsWith(GROUP_INVITE)
+                && !waitingTexts.containsValue(id) && !body.equals("Encrypted group invitation")
                 && !status.equals("Recipient confirmed") && !status.equals("Location sharing stopped");
     }
 
@@ -1529,6 +1656,12 @@ public final class MainActivity extends Activity {
         new android.app.AlertDialog.Builder(this).setTitle("Share location with " + recipient)
                 .setItems(intervals, (dialog, which) -> {
                     if (!registered) return;
+                    if (privateKey(fallbackGid).isEmpty()) {
+                        beginKeySetup(fallbackGid);
+                        Toast.makeText(this, "Setting up encryption. Start sharing after it is ready.",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
                     repeatRecipient = fallbackGid;
                     locationInterval = 60000L * (which + 1);
                     startRepeating(null);
@@ -1687,7 +1820,8 @@ public final class MainActivity extends Activity {
                     LocationManager.GPS_PROVIDER, null, getMainExecutor(), fix -> {
                         if (fix != null && generation == sharingGeneration && repeating && registered
                                 && beaconText == null && LocationSharingService.active
-                                && recipient == repeatRecipient && pendingSend == 0 && inboxSequence == 0) {
+                                && recipient == repeatRecipient && pendingSend == 0 && inboxSequence == 0
+                                && !privateKey(recipient).isEmpty()) {
                             try {
                                 transmit(V1Protocol.DIRECT, recipient, PIN_PREFIX
                                         + new Coordinates(fix.getLatitude(), fix.getLongitude()).text());
@@ -1706,13 +1840,56 @@ public final class MainActivity extends Activity {
 
     private void scheduleInbox() {
         handler.removeCallbacks(pollInbox);
-        while (registered && pendingSend == 0 && inboxSequence == 0 && !groupInvites.isEmpty()) {
-            try {
-                transmit(V1Protocol.DIRECT, groupInvites.removeFirst(), GROUP_INVITE + inviteGroup);
+        if (!keyReplies.isEmpty()) {
+            long peer = keyReplies.iterator().next();
+            if (sendKeyPacket(peer, KEY_RESPONSE)) {
+                keyReplies.remove(peer);
                 return;
-            } catch (IllegalArgumentException invalid) {
-                android.util.Log.w("GoTen", "Could not prepare a group invitation", invalid);
-                Toast.makeText(this, "One group invitation could not be sent.", Toast.LENGTH_SHORT).show();
+            }
+        }
+        if (registered && pendingSend == 0 && inboxSequence == 0 && photoHistoryId == null) {
+            Iterator<Map.Entry<Long, String>> waiting = waitingTexts.entrySet().iterator();
+            while (waiting.hasNext()) {
+                Map.Entry<Long, String> entry = waiting.next();
+                long peer = entry.getKey();
+                if (privateKey(peer).isEmpty()) {
+                    beginKeySetup(peer);
+                    if (pendingSend != 0) return;
+                    continue;
+                }
+                String id = entry.getValue();
+                waiting.remove();
+                org.json.JSONArray row = outgoingRow(id);
+                if (row != null) {
+                    try {
+                        transmit(V1Protocol.DIRECT, peer, row.optString(1), id, row.optLong(3));
+                        return;
+                    } catch (IllegalArgumentException invalid) {
+                        setOutgoingStatus(id, row, "Encryption send failed");
+                    }
+                }
+            }
+        }
+        if (!groupInvites.isEmpty() && SystemClock.elapsedRealtime() >= inviteDeadline) {
+            groupInvites.clear();
+            Toast.makeText(this, "Some group invitations are still pending. Use Invite again.",
+                    Toast.LENGTH_LONG).show();
+        }
+        if (registered && pendingSend == 0 && inboxSequence == 0 && photoHistoryId == null
+                && !groupInvites.isEmpty()) {
+            long peer = groupInvites.peekFirst();
+            if (privateKey(peer).isEmpty()) {
+                beginKeySetup(peer);
+                if (pendingSend != 0) return;
+            } else {
+                groupInvites.removeFirst();
+                try {
+                    transmit(V1Protocol.DIRECT, peer, SECURE_INVITE + inviteGroup + ":"
+                            + groupKey(Long.parseLong(inviteGroup)));
+                    return;
+                } catch (IllegalArgumentException invalid) {
+                    Toast.makeText(this, "Could not send an encrypted group invitation.", Toast.LENGTH_SHORT).show();
+                }
             }
         }
         if (registered && pendingSend == 0 && inboxSequence == 0 && !receiptsToSend.isEmpty()) {
@@ -1720,9 +1897,8 @@ public final class MainActivity extends Activity {
             long receiver = Long.parseLong(receipt[0]);
             String wire;
             try {
-                wire = receipt[2].isEmpty() ? RECEIPT + receipt[1]
-                        : PrivateMessages.encrypt(receipt[2], Long.parseLong(profile.getString("gid", "")),
-                                receiver, RECEIPT + receipt[1]);
+                wire = PrivateMessages.encrypt(receipt[2], Long.parseLong(profile.getString("gid", "")),
+                        receiver, RECEIPT + receipt[1]);
             } catch (java.security.GeneralSecurityException invalid) {
                 handler.postDelayed(pollInbox, 3000);
                 return;
@@ -1768,12 +1944,21 @@ public final class MainActivity extends Activity {
     private void showIncoming(V1Protocol.Incoming incoming) {
         if (blockedSenders().contains(Long.toString(incoming.sender))) return;
         String text = incoming.text;
-        String key = privateKey(incoming.sender);
+        boolean group = incoming.mode == V1Protocol.GROUP;
+        boolean direct = incoming.mode == V1Protocol.DIRECT || incoming.mode == -1;
+        if (direct && (text.startsWith(KEY_REQUEST) || text.startsWith(KEY_RESPONSE))) {
+            receiveKeyPacket(incoming.sender, text, text.startsWith(KEY_REQUEST));
+            return;
+        }
+        String peerKey = privateKey(incoming.sender);
+        String key = group ? groupKey(incoming.destination) : peerKey;
         boolean encrypted = text.startsWith(PrivateMessages.PREFIX);
+        if ((group || direct) && !encrypted || encrypted && !group && !direct) return;
         if (encrypted) {
             if (key.isEmpty()) return;
             try {
-                text = PrivateMessages.decrypt(key, incoming.sender, Long.parseLong(profile.getString("gid", "")), text);
+                text = PrivateMessages.decrypt(key, incoming.sender,
+                        group ? incoming.destination : Long.parseLong(profile.getString("gid", "")), text);
                 incoming = new V1Protocol.Incoming(incoming.sender, incoming.name, text, incoming.mode, incoming.destination);
             } catch (java.security.GeneralSecurityException | IllegalArgumentException invalid) {
                 return;
@@ -1789,7 +1974,7 @@ public final class MainActivity extends Activity {
             saveReceiptedIncoming(incoming, attachment, id, encrypted ? key : "");
             return;
         }
-        if (text.matches("GTACK:[0-9a-f]{16}")) {
+        if (direct && encrypted && text.matches("GTACK:[0-9a-f]{16}")) {
             String id = text.substring(RECEIPT.length());
             org.json.JSONArray row = outgoingRow(id);
             if (row != null && row.optInt(4) == V1Protocol.GROUP) {
@@ -1814,20 +1999,35 @@ public final class MainActivity extends Activity {
                     && parts[2].matches("[0-9a-z]{1,10}(,[0-9a-z]{1,10}){0,5}") && !parts[3].isEmpty()) {
                 long local = Long.parseLong(profile.getString("gid", "0"));
                 if (Arrays.asList(parts[2].split(",")).contains(Long.toString(local, 36))
-                        && incoming.sender > 0 && incoming.sender <= 0xffffffffffffL && receiptsToSend.size() < 100) {
-                    receiptsToSend.addLast(new String[]{Long.toString(incoming.sender), parts[1], key});
+                        && incoming.sender > 0 && incoming.sender <= 0xffffffffffffL
+                        && !peerKey.isEmpty() && receiptsToSend.size() < 100) {
+                    receiptsToSend.addLast(new String[]{Long.toString(incoming.sender), parts[1], peerKey});
                 }
                 incoming = new V1Protocol.Incoming(incoming.sender, incoming.name, parts[3],
                         incoming.mode, incoming.destination);
                 text = parts[3];
             }
         }
-        if (incoming.mode != V1Protocol.GROUP && text.startsWith(REQUEST_RECEIPT)
+        if (direct && encrypted && text.startsWith(REQUEST_RECEIPT)
                 && text.length() > 21 && text.charAt(20) == ':'
                 && text.substring(4, 20).matches("[0-9a-f]{16}") && incoming.sender > 0
                 && incoming.sender <= 0xffffffffffffL) {
-            saveReceiptedIncoming(incoming, text.substring(21), text.substring(4, 20),
-                    encrypted ? key : "");
+            String body = text.substring(21);
+            if (body.startsWith(SECURE_INVITE)) {
+                String[] parts = body.substring(SECURE_INVITE.length()).split(":", -1);
+                if (parts.length != 2 || !parts[0].matches("[1-9][0-9]{0,14}")
+                        || Long.parseLong(parts[0]) > 0xffffffffffffL || !PrivateMessages.validKey(parts[1])) return;
+                String ownerKey = "owner:" + parts[0];
+                String sender = Long.toString(incoming.sender);
+                String existingOwner = groupKeys().getString(ownerKey, sender);
+                String existingKey = groupKeys().getString(parts[0], parts[1]);
+                if (!sender.equals(existingOwner) || !parts[1].equals(existingKey)) return;
+                if (!groupKeys().edit().putString(ownerKey, sender).putString(parts[0], parts[1]).commit()) return;
+                body = GROUP_INVITE + parts[0];
+            } else if (body.startsWith(GROUP_INVITE)) {
+                return;
+            }
+            saveReceiptedIncoming(incoming, body, text.substring(4, 20), key);
             return;
         }
         receivedMessages.addFirst(incoming);
@@ -2455,6 +2655,7 @@ public final class MainActivity extends Activity {
             if (invitedGroup.matches("[0-9]{1,15}")) {
                 long gid = Long.parseLong(invitedGroup);
                 if (gid > 0 && gid <= 0xffffffffffffL
+                        && groupKeys().contains(invitedGroup)
                         && !getSharedPreferences("groups", MODE_PRIVATE).contains(invitedGroup)) {
                     channel.addView(action("Join group", () -> {
                         if (radioReadyForGroup()) changeGroup(gid, true);
@@ -3742,7 +3943,7 @@ public final class MainActivity extends Activity {
                 "GoTen supports the original goTenna v1. The goTenna Mesh uses a different radio band and cannot exchange messages with v1.",
                 "Extend the v1 antenna to turn it on and retract it to turn it off. Charge through micro-USB until the red charging light goes out. The original guide quoted 20+ hours on standby. Actual runtime and charging time vary with battery condition and radio use. Check Radio for the Bluetooth connection state and estimated charge.",
                 "Keep the antenna extended and the radio upright and clear of metal. Buildings and terrain reduce range. If delivery is unconfirmed, move to a clearer location and check that both phones are connected to their radios.",
-                "GoTen can encrypt direct messages after both users enter a shared key or exchange public keys through a trusted channel. Shouts are public. GoTen encryption requires a compatible GoTen client.",
+                "Direct and group chat messages require encryption. GoTen exchanges public keys automatically for direct chats and distributes group keys in encrypted invitations. Nearby Ping, Shout, and Emergency are public.",
                 "Radio groups use a shared group GID. Choose up to six members for individual delivery receipts. Check Outgoing History to see who confirmed. Radio accepted means the local radio accepted the send.",
                 "Radio shows the firmware version when available. Firmware access is read-only. Keep the USB port dry and avoid submerging the radio."
         };
